@@ -232,7 +232,20 @@ impl State {
         self.az.windows.insert(id, Mapped { id, window: window.clone(), view: WinView::default() });
         self.az.by_surface.insert(surface.clone(), id);
         info!(id, app_id, title, ssd, "window opened");
-        let info = MapInfo { app_id, title, pid, parent, tag, ssd, size, fullscreen, fullscreen_output };
+        let info = MapInfo {
+            app_id,
+            title,
+            pid,
+            parent,
+            tag,
+            ssd,
+            size,
+            fullscreen,
+            fullscreen_output,
+            maximized: false,
+            above: false,
+            sticky: false,
+        };
         if self.lg.healthy() {
             self.lg_call((), |vt, st| (vt.window_mapped)(st, id, &info));
         } else {

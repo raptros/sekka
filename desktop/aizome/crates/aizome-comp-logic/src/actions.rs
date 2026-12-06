@@ -310,22 +310,36 @@ impl Actions for State {
     }
 
     fn set_float(&mut self, id: WinId, on: Option<bool>) {
-        let l = self.lg.m();
-        for m in l.wm.group_members(id) {
-            if let Some(w) = l.wm.get_mut(m) {
-                w.float = on.unwrap_or(!w.float);
+        let members = {
+            let l = self.lg.m();
+            let members = l.wm.group_members(id);
+            for &m in &members {
+                if let Some(w) = l.wm.get_mut(m) {
+                    w.float = on.unwrap_or(!w.float);
+                }
+                l.window_changed(m);
             }
-            l.window_changed(m);
+            members
+        };
+        for m in members {
+            self.configure(m);
         }
         self.redraw_window(id);
     }
 
     fn set_sticky(&mut self, id: WinId, on: Option<bool>) {
-        let l = self.lg.m();
-        let now = l.wm.get(id).is_some_and(|w| w.sticky);
-        l.wm.set_sticky(id, on.unwrap_or(!now));
-        for m in l.wm.group_members(id) {
-            l.window_changed(m);
+        let members = {
+            let l = self.lg.m();
+            let now = l.wm.get(id).is_some_and(|w| w.sticky);
+            l.wm.set_sticky(id, on.unwrap_or(!now));
+            let members = l.wm.group_members(id);
+            for &m in &members {
+                l.window_changed(m);
+            }
+            members
+        };
+        for m in members {
+            self.configure(m);
         }
         self.az.window_outputs_dirty = true;
         self.az.queue_redraw_all();
@@ -582,6 +596,8 @@ impl Actions for State {
         let focused = l.wm.focused() == Some(id);
         let parked = l.wm.is_parked_window(id);
         let placement = w.placement;
+        let float = w.float;
+        let sticky = w.sticky;
         let ssd = w.ssd;
         let rect = w.rect;
         let requested = l.wins.get(&id).and_then(|d| d.requested_size);
@@ -627,6 +643,8 @@ impl Actions for State {
             let _ = x11.set_activated(focused);
             let _ = x11.set_maximized(placement == Placement::Fill);
             let _ = x11.set_fullscreen(placement == Placement::Fullscreen);
+            let _ = x11.set_above(float);
+            let _ = x11.set_sticky(sticky);
             let _ = x11.set_hidden(hidden);
             let target = match size {
                 Some((sw, sh)) => Rect::new(rect.x, rect.y, sw, sh),
@@ -1036,6 +1054,12 @@ pub fn first_configure(st: &mut State, toplevel: &ToplevelSurface) {
 
 /// A toplevel drew its first frame: it joins the desktop.
 pub fn window_mapped(st: &mut State, id: WinId, info: &MapInfo) {
+    let initial_x11_size = st.az.windows.get(&id).and_then(|m| {
+        m.x11().map(|_| {
+            let s = m.window.geometry().size;
+            (s.w, s.h)
+        })
+    });
     let l = st.lg.m();
     l.wm.insert_as(id, &info.app_id, &info.title, info.pid, Rect::new(0, 0, info.size.0, info.size.1), info.parent);
     if let Some(w) = l.wm.get_mut(id) {
@@ -1052,8 +1076,22 @@ pub fn window_mapped(st: &mut State, id: WinId, info: &MapInfo) {
     {
         st.stack(host, id);
     }
+    if info.above {
+        st.set_float(id, Some(true));
+    }
+    if info.sticky {
+        st.set_sticky(id, Some(true));
+    }
     if info.fullscreen {
         set_fullscreen_on(st, id, Some(true), info.fullscreen_output.clone());
+    } else if info.maximized {
+        st.set_fill(id, Some(true));
+    }
+    if let Some(initial) = initial_x11_size
+        && let Some(rect) = st.lg.r().wm.get(id).map(|w| w.rect)
+        && initial != (rect.w, rect.h)
+    {
+        st.request_size(id, rect.w, rect.h);
     }
     st.az.window_outputs_dirty = true;
     st.focus_window(Some(id));
@@ -1118,15 +1156,27 @@ pub fn window_committed(st: &mut State, id: WinId, is_root: bool) {
             st.redraw_window(id);
             return;
         }
-    } else if let Some(wanted) = requested
-        && size != wanted
-    {
-        // X11 windows have no configure-ack serial on wl_surface commit: ignore
-        // in-flight buffers committed at the pre-configure size while waiting
-        // for the X11 client to process ConfigureNotify so animating windows
-        // don't snap back on Fill/Fullscreen/Resize.
-        st.redraw_window(id);
-        return;
+    } else {
+        // X11 windows have no configure-ack serial on wl_surface commit:
+        // 1) Ignore bufferless commits where `X11Surface::bbox()` falls back to
+        //    `last_configure.size`, so we never prematurely clear `requested_size`
+        //    before Xwayland commits a real buffer of that size.
+        // 2) Ignore in-flight buffers committed at the pre-configure size while
+        //    waiting for the X11 client to process ConfigureNotify so windows
+        //    don't snap back on map-time min_size clamping, Fill, Fullscreen, or Resize.
+        let has_buffer = window.x11_surface().and_then(|x| x.wl_surface()).is_some_and(|s| {
+            with_states(&s, |states| {
+                states
+                    .data_map
+                    .get::<smithay::backend::renderer::utils::RendererSurfaceStateUserData>()
+                    .and_then(|d| d.lock().unwrap().surface_size())
+                    .is_some()
+            })
+        });
+        if !has_buffer || requested.is_some_and(|wanted| size != wanted) {
+            st.redraw_window(id);
+            return;
+        }
     }
     if requested.is_some() {
         l.data(id).requested_size = None;
@@ -1192,6 +1242,8 @@ pub fn toplevel_request(st: &mut State, id: WinId, req: ToplevelRequest) {
             crate::grabs::start_client_resize(st, &seat, id, serial, crate::grabs::edges_from_xdg(edges))
         }
         ToplevelRequest::Maximize(on) => st.set_fill(id, Some(on)),
+        ToplevelRequest::Float(on) => st.set_float(id, Some(on)),
+        ToplevelRequest::Sticky(on) => st.set_sticky(id, Some(on)),
         ToplevelRequest::Fullscreen { on, output } => set_fullscreen_on(st, id, Some(on), output),
         ToplevelRequest::Minimize => st.minimise(id),
         ToplevelRequest::WindowMenu(location) => {
