@@ -2,8 +2,9 @@
 
 Reported 2026-12-13. Component: Aizome's pointer focus (`aizome-comp-core`),
 with native Smithay XWayland (the `proto/smithay-xwayland` branch, PR
-[#485](https://github.com/bitemyapp/sekka/pull/485)). Fix: branch
-`fix/xwayland-double-click`, opened against `proto/smithay-xwayland`.
+[#485](https://github.com/bitemyapp/sekka/pull/485)). Fix:
+[raptros/sekka#1](https://github.com/raptros/sekka/pull/1), against
+`proto/smithay-xwayland`.
 
 ## Report
 
