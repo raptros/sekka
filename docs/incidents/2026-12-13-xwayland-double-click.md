@@ -139,9 +139,11 @@ regression test covers that.
     `aizomectl input motion`, before the first click, as expected for an
     absolute-only motion (see leads).
 
-Unverified: the same with a physical mouse after the fix (the synthetic
-clicks take the same compositor path from `State::pointer_button` on, but
-not libinput's); the satellite baseline.
+Afterwards, on the same build, the person who reported it double-clicked
+with every physical mouse on the machine; Bitwig behaved as expected with
+each.
+
+Unverified: the satellite baseline.
 
 ## Leads for related issues
 
