@@ -3945,3 +3945,54 @@ fn x11_auth_prompt_floats_syncs_above_and_protects_focus() {
     }
     assert!(late_has_above, "late-promoted X11 auth prompt must sync _NET_WM_STATE_ABOVE");
 }
+
+#[test]
+fn x11_presses_under_a_still_pointer_send_no_motion() {
+    // Xwayland routes a motion without relative motion (the focus refresh
+    // before each press) through another slave device than the buttons, and
+    // XI2 clients such as Bitwig drop a double click across that switch.
+    let c = Compositor::start(xwayland_opts(&[]));
+    let display = wait_display(&c);
+    let (conn, screen_num) = connect_x11(&display);
+    let win = create_solid_x11_window(&conn, screen_num, 320, 240, 0x3366cc, "dbl\0DoubleClick", "DoubleClick");
+    let w = c.wait_window("DoubleClick");
+    c.ok(Request::Focus { id: w.id });
+    let (cx, cy) = centre(&c.window("DoubleClick").unwrap());
+    synth(&c, vec![Synthetic::PointerMotion { x: cx, y: cy }]);
+    c.settle();
+    while conn.poll_for_event().unwrap().is_some() {}
+
+    let collect = |conn: &RustConnection, until: &dyn Fn(&[XEvent]) -> bool| -> Vec<XEvent> {
+        let mut evs = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !until(&evs) {
+            while let Some(ev) = conn.poll_for_event().unwrap() {
+                evs.push(ev);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        evs
+    };
+    for _ in 0..2 {
+        synth(
+            &c,
+            vec![
+                Synthetic::PointerButton { button: "left".into(), pressed: true },
+                Synthetic::PointerButton { button: "left".into(), pressed: false },
+            ],
+        );
+    }
+    let evs = collect(&conn, &|evs| evs.iter().filter(|e| matches!(e, XEvent::ButtonRelease(_))).count() == 2);
+    let presses: Vec<_> =
+        evs.iter().filter_map(|e| if let XEvent::ButtonPress(b) = e { Some(b.event) } else { None }).collect();
+    assert_eq!(presses, vec![win, win], "both clicks reach the window: {evs:?}");
+    assert!(!evs.iter().any(|e| matches!(e, XEvent::MotionNotify(_))), "no motion around still clicks: {evs:?}");
+
+    // A pointer that does move is still heard.
+    synth(&c, vec![Synthetic::PointerMotion { x: cx + 5.0, y: cy }]);
+    let evs = collect(&conn, &|evs| evs.iter().any(|e| matches!(e, XEvent::MotionNotify(_))));
+    assert!(
+        evs.iter().any(|e| matches!(e, XEvent::MotionNotify(m) if m.event == win)),
+        "a real motion reaches the window: {evs:?}"
+    );
+}
