@@ -9,9 +9,12 @@ with native Smithay XWayland (the `proto/smithay-xwayland` branch, PR
 ## Report
 
 On a laptop running the `proto/smithay-xwayland` build, double clicks did
-not reach Bitwig Studio 6.1.10's UI (an X11 client). For example, a double
-click on a mixer volume label should open a text field and didn't. The
-input was a mouse. Single clicks worked.
+not reach Bitwig Studio 6.1.10's UI (an X11 client). The example given was
+a double click on a mixer volume label, expected to open a text field. On
+that label Bitwig's status bar actually maps double-click to "Set to
+default" and triple-click (or Ctrl+click) to "Type value", so the
+observable effect of a recognised double click there is the level jumping
+to 0.0 dB. The input was a mouse. Single clicks worked.
 
 ## Evidence
 
@@ -73,16 +76,19 @@ by a motion with no relative motion beside it.
 Xwayland routes a pointer frame through its relative-pointer device (7)
 when the frame carries a `zwp_relative_pointer_v1.relative_motion`, through
 its absolute device (6) when it doesn't, and sends buttons through the
-relative device. That's what the recording shows. Each press therefore
-switched the master's slave from 7 to 6 and back. XI2 clients see
-`XI_DeviceChanged` (reason `SlaveSwitch`) and a source change between the
-two clicks of a double click.
+relative device. In Xwayland's `hw/xwayland/xwayland-input.c`,
+`dispatch_absolute_motion` picks `xwl_seat->relative_pointer` only when
+`pending_pointer_event.has_relative` is set and `xwl_seat->pointer`
+otherwise, while `pointer_handle_button` uses `get_pointer_device`, which
+returns `relative_pointer` whenever it exists. The recording shows the
+same thing. Each press therefore switched the master's slave from 7 to 6
+and back. XI2 clients see `XI_DeviceChanged` (reason `SlaveSwitch`) and a
+source change between the two clicks of a double click.
 
-That Bitwig throws its click count away over this switch (or over the
-extra motion) is **plausible, not proven**: Bitwig's code wasn't inspected,
-and the fixed compositor hasn't yet run against Bitwig on hardware. The
-switch and the extra motion are the only differences the recording found
-between the two clicks.
+Bitwig's own code wasn't inspected. What's established is that with the
+switch between clicks Bitwig missed double clicks, and without it (the
+fix, below) Bitwig recognises them; its X input goes through XI2
+(`libbitwig-jni.so` calls `xcb_input_xi_select_events`).
 
 Why this showed up with native XWayland: the refresh before each press
 predates the branch, and with xwayland-satellite Xwayland got its Wayland
@@ -117,10 +123,25 @@ regression test covers that.
 - The `focus`, `recovery` and `xwayland` integration test files pass. They
   include e58aa459's tests for presses on surfaces recreated under a still
   pointer.
+- On hardware (`sekka-01`, Xwayland 24.1.15, Bitwig Studio 6.1.10), with
+  the fix cherry-picked onto the then-running sekka rev `280c448f` and the
+  session restarted. Input came from `aizomectl input motion`/`click`
+  (through the compositor's real input path), recorded with `xinput
+  test-xi2 --root`:
+  - Volume label double clicks at 63 ms and 314 ms between presses: both
+    recognised ("Set to default": −10.0 → 0.0 dB, then undone).
+  - Volume label triple click (~118 ms gaps): opened the "Type value"
+    field.
+  - File Browser, lower pane: double clicks on a folder at ~136 ms and
+    ~318 ms both entered the folder ("Activate item").
+  - Across all six press-to-press gaps inside those multi-clicks: zero
+    `DeviceChanged`. The only switches (8) were one pair per
+    `aizomectl input motion`, before the first click, as expected for an
+    absolute-only motion (see leads).
 
-Unverified: Bitwig on hardware with the fixed compositor. That needs the
-core rebuilt and the session restarted; `aizomectl reload --logic` doesn't
-swap `aizome-comp-core`.
+Unverified: the same with a physical mouse after the fix (the synthetic
+clicks take the same compositor path from `State::pointer_button` on, but
+not libinput's); the satellite baseline.
 
 ## Leads for related issues
 
